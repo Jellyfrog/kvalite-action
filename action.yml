@@ -1,0 +1,181 @@
+# The KVALITE action for GitHub Actions. A repository with guest tests gives
+# this action the files and the address of a KVALITE engine, and the action
+# reports the verdict of each test on the pull request.
+#
+# The action tests with the two frontends of KVALITE:
+#
+#   suites:   the YAML suites. The engine runs the suite, and the action
+#             sends the file and polls. Thus the runner needs no toolchain,
+#             no Python package and no container.
+#   tests:    the pytest tests. The action makes a Python environment with
+#             the kvalite client, and it runs pytest against the same engine.
+#
+# The two give one report, because the YAML runner and the pytest plugin
+# write the same verdicts.
+#
+#   - uses: Jellyfrog/kvalite-action@v1
+#     with:
+#       engine-url: ${{ secrets.KVALITE_URL }}
+#       suites: tests/*.yaml
+#
+# The workflow needs `pull-requests: write` for the comment and `checks:
+# write` for the check run. A pull request from a fork gets no write
+# permission and no secret, and thus the action writes a warning there and it
+# stops no workflow.
+name: KVALITE
+description: Run the guest tests of a repository against a KVALITE engine, and report each verdict on the pull request.
+author: Jellyfrog
+
+branding:
+  icon: monitor
+  color: blue
+
+inputs:
+  suites:
+    description: The YAML suite files, as paths or globs, separated by a new line or by a comma.
+    default: ""
+  tests:
+    description: The pytest files or directories, separated by a new line or by a comma.
+    default: ""
+  engine-url:
+    description: The address of the KVALITE engine.
+    default: http://localhost:8080
+  token:
+    description: An API token of the engine. An engine that permits anonymous access needs none.
+    default: ""
+  test:
+    description: Run only the YAML tests whose name contains this text.
+    default: ""
+  driver:
+    description: "The driver of each test that names no driver, for example kvm, qemu or kubevirt."
+    default: ""
+  iso:
+    description: A URL or a storage key that replaces the ISO of each YAML test. The engine downloads a URL one time, and it keeps the file.
+    default: ""
+  pytest-command:
+    description: 'The command of the pytest tests, for example "uv run pytest". With no value, the action makes a Python environment of its own.'
+    default: ""
+  client-spec:
+    description: The pip requirement of the KVALITE client for that environment, for example a version or a git URL.
+    default: kvalite
+  pytest-args:
+    description: More arguments for pytest, for example "-m slow -v".
+    default: -v
+  lang:
+    description: "The language of the verdict labels: ikea, en or sv."
+    default: ikea
+  artifacts:
+    description: "Which traces to upload: failed, always or never."
+    default: failed
+  artifact-name:
+    description: The name of the workflow artifact with the traces.
+    default: kvalite-traces
+  artifact-retention-days:
+    description: The number of days that GitHub keeps the artifact.
+    default: "14"
+  trace-base-url:
+    description: The public address of the web UI of the engine, for the links of the report. The engine-url is the default.
+    default: ""
+  comment:
+    description: Write the report as one comment of the pull request, and change that comment at each new commit.
+    default: "true"
+  check:
+    description: Make a check run with one annotation for each test that did not pass.
+    default: "true"
+  check-name:
+    description: The name of the check run.
+    default: KVALITE
+  fail-on-error:
+    description: Give the step a failure when a test does not pass.
+    default: "true"
+  keep-suites:
+    description: Keep the uploaded copy of each YAML suite in the storage of the engine after the run.
+    default: "false"
+  poll-seconds:
+    description: The time between two polls of the engine during a suite.
+    default: "5"
+  github-token:
+    description: The token for the comment and for the check run.
+    default: ${{ github.token }}
+
+outputs:
+  status:
+    description: "The worst verdict of the tests: passed, failed or error."
+    value: ${{ steps.run.outputs.status }}
+  passed:
+    description: The number of tests that passed.
+    value: ${{ steps.run.outputs.passed }}
+  failed:
+    description: The number of tests that did not pass.
+    value: ${{ steps.run.outputs.failed }}
+  skipped:
+    description: The number of tests that the runner skipped.
+    value: ${{ steps.run.outputs.skipped }}
+  results-json:
+    description: The path of the file with the verdict of each test.
+    value: ${{ steps.run.outputs.results-json }}
+  artifact-url:
+    description: The address of the workflow artifact with the traces.
+    value: ${{ steps.upload.outputs.artifact-url }}
+
+runs:
+  using: composite
+  steps:
+    # The two phases share this directory: the run phase writes results.json
+    # and the traces, and the report phase reads them. The upload of the
+    # artifact is between the two, because the comment gives the address of
+    # that artifact.
+    - name: prepare the work directory
+      shell: bash
+      run: |
+        work="${RUNNER_TEMP}/kvalite-action"
+        mkdir -p "$work"
+        echo "KVALITE_WORK=$work" >>"$GITHUB_ENV"
+        echo "KVALITE_HEAD_SHA=${{ github.event.pull_request.head.sha || github.sha }}" >>"$GITHUB_ENV"
+
+    - name: run the tests
+      id: run
+      shell: bash
+      env:
+        INPUT_SUITES: ${{ inputs.suites }}
+        INPUT_TESTS: ${{ inputs.tests }}
+        INPUT_ENGINE_URL: ${{ inputs.engine-url }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_TEST: ${{ inputs.test }}
+        INPUT_DRIVER: ${{ inputs.driver }}
+        INPUT_ISO: ${{ inputs.iso }}
+        INPUT_PYTEST_COMMAND: ${{ inputs.pytest-command }}
+        INPUT_CLIENT_SPEC: ${{ inputs.client-spec }}
+        INPUT_PYTEST_ARGS: ${{ inputs.pytest-args }}
+        INPUT_LANG: ${{ inputs.lang }}
+        INPUT_ARTIFACTS: ${{ inputs.artifacts }}
+        INPUT_TRACE_BASE_URL: ${{ inputs.trace-base-url }}
+        INPUT_KEEP_SUITES: ${{ inputs.keep-suites }}
+        INPUT_POLL_SECONDS: ${{ inputs.poll-seconds }}
+      run: python3 "$GITHUB_ACTION_PATH/kvalite_ci.py" run
+
+    # Each assert keeps its screen, and each run keeps its video. The person
+    # of the pull request has no access to the machine of the engine, and
+    # thus the trace of a test that did not pass comes to the workflow.
+    - name: upload the traces
+      id: upload
+      if: always() && inputs.artifacts != 'never' && steps.run.outputs.has-traces == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.run.outputs.traces-path }}
+        retention-days: ${{ inputs.artifact-retention-days }}
+        if-no-files-found: ignore
+
+    - name: report the verdicts
+      if: always()
+      shell: bash
+      env:
+        INPUT_LANG: ${{ inputs.lang }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_CHECK: ${{ inputs.check }}
+        INPUT_CHECK_NAME: ${{ inputs.check-name }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+      run: python3 "$GITHUB_ACTION_PATH/kvalite_ci.py" report

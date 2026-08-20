@@ -1,0 +1,24 @@
+# The tests of this action. The program uses the standard library only, and
+# thus this workflow needs no installation.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: the unit tests
+        run: python3 -m unittest discover -s . -v
+      # The two files are the action. A syntax error in action.yml stops each
+      # workflow that uses it, and the message of GitHub is not clear. Thus
+      # this step reads the file here.
+      - name: the action file
+        run: python3 -c "import yaml,sys; d=yaml.safe_load(open('action.yml')); print(len(d['inputs']), 'inputs')"
